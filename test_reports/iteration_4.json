@@ -1,0 +1,34 @@
+{
+  "summary": "Frontend-only testing of the new per-image PNG/JPG watermark downloads (replacing ZIP). Full e2e: login (wmtest@example.com) → /atelier/filigranes → upload tiny PNG → batch processes ~39s → Terminé → all new buttons & download flows verified. All 10 review-request assertions PASS.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "verified_behaviours": [
+    "data-testid='watermarks-download-zip-btn' is NOT in the DOM (pre- and post-batch) — ZIP button fully removed",
+    "Header shows data-testid='watermarks-download-all-png-btn' and 'watermarks-download-all-jpg-btn' once batch is loaded with >=1 done item",
+    "Each done item card shows data-testid='watermarks-download-png-{key}' and 'watermarks-download-jpg-{key}' (verified with key=e4fe9948)",
+    "Click PNG → blob fetched from /api/files/{result_path} with Bearer token → <a download> triggers file 'sans-filigrane-e4fe9948.png'",
+    "Click JPG → blob fetched → canvas converts PNG→JPEG (white background) → downloads 'sans-filigrane-e4fe9948.jpg'",
+    "Click 'Tout télécharger en PNG' → iterates ready items sequentially with 350ms gap → fires per-item downloads (1 done item → 1 download: 'sans-filigrane-e4fe9948.png'); toast 'Téléchargement de N image(s) en PNG…' is shown",
+    "Zero console errors during entire flow; no toast.error('Le téléchargement a échoué.') surfaced",
+    "GET /api/watermarks returns existing batches list for wmtest (confirms auth + regression ok)",
+    "POST /api/watermarks/batch + polling GET /api/watermarks/{id} (every 4s) reached status 'Terminé' in ~39s with 1 done item (AI pipeline unaffected)"
+  ],
+  "test_report_links": ["/app/test_reports/iteration_4.json"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "download.js: setTimeout 1500ms to revoke blob URL is fine for <a download> but if the browser is still reading the blob when revoked (very large files) the download could abort — current 1.5s buffer is acceptable for watermark results (<5MB). No action required.",
+    "Watermarks.jsx downloadAll: try/catch per-iteration continues on failure silently (good), but no summary toast at the end to tell the user how many succeeded/failed. Minor UX improvement — not blocking.",
+    "convertPngBlobToJpeg uses canvas.toBlob with quality 0.92 (good default). createImageBitmap has wide modern browser support; iOS Safari 15+ supports it. No action needed."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped per review request)", "frontend": "100%"},
+  "test_credentials": "wmtest@example.com / password123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created /tmp/wm_test.png (400x400 blue square) and uploaded it via the dropzone to produce a new done batch (id=newly created, key=e4fe9948). Existing batches for wmtest preserved.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "The watermark UI no longer has any ZIP button. The new download flow is purely client-side: downloadImage() in /app/frontend/src/lib/download.js fetches /api/files/{path} as blob via axios (Bearer auth from api.js interceptor) and optionally converts PNG→JPEG via canvas. Downloads are triggered via a dynamically created <a download>. When re-testing, use page.on('download') listener — downloads can take ~500-1500ms to fire after click (especially JPG due to canvas conversion). For fastest validation, wait at least 15s per click. Backend ZIP endpoint /api/watermarks/{id}/zip is untouched (not reachable from UI)."
+}

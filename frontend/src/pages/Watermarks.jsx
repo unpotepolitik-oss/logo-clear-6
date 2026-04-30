@@ -4,6 +4,7 @@ import Navbar from "../components/Navbar";
 import BackButton from "../components/BackButton";
 import AuthenticatedImage from "../components/AuthenticatedImage";
 import { api, formatApiError } from "../lib/api";
+import { downloadImage } from "../lib/download";
 import { useAuth } from "../contexts/AuthContext";
 import { toast } from "sonner";
 import {
@@ -96,22 +97,41 @@ export default function Watermarks() {
     }
   };
 
-  const downloadZip = async () => {
-    if (!batch) return;
+  const downloadOne = async (item, format) => {
     try {
-      const res = await api.get(`/watermarks/${batch.id}/zip`, {
-        responseType: "blob",
-      });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `filigranes-${batch.id.slice(0, 8)}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-    } catch (err) {
-      toast.error("Impossible de générer l'archive.");
+      await downloadImage(
+        item.result_path,
+        `sans-filigrane-${item.key}`,
+        format
+      );
+      toast.success(`Téléchargement ${format.toUpperCase()} lancé`);
+    } catch {
+      toast.error("Le téléchargement a échoué.");
+    }
+  };
+
+  const downloadAll = async (format) => {
+    if (!batch) return;
+    const ready = batch.items.filter(
+      (i) => i.status === "done" && i.result_path
+    );
+    if (!ready.length) return;
+    toast.message(
+      `Téléchargement de ${ready.length} image(s) en ${format.toUpperCase()}…`
+    );
+    // Trigger sequentially with a tiny delay so browsers don't block
+    // the burst of downloads.
+    for (let i = 0; i < ready.length; i++) {
+      try {
+        await downloadImage(
+          ready[i].result_path,
+          `sans-filigrane-${ready[i].key}`,
+          format
+        );
+        await new Promise((r) => setTimeout(r, 350));
+      } catch {
+        /* continue with the next */
+      }
     }
   };
 
@@ -267,7 +287,7 @@ export default function Watermarks() {
                   </span>
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={reset}
                   className="btn-outline py-2 px-4 text-xs"
@@ -276,13 +296,22 @@ export default function Watermarks() {
                   Nouveau lot
                 </button>
                 <button
-                  onClick={downloadZip}
+                  onClick={() => downloadAll("png")}
                   disabled={stats.done === 0}
                   className="btn-primary disabled:opacity-60"
-                  data-testid="watermarks-download-zip-btn"
+                  data-testid="watermarks-download-all-png-btn"
                 >
                   <DownloadSimple size={14} weight="bold" />
-                  Télécharger en ZIP
+                  Tout télécharger en PNG
+                </button>
+                <button
+                  onClick={() => downloadAll("jpg")}
+                  disabled={stats.done === 0}
+                  className="btn-outline py-2 px-4 text-xs disabled:opacity-60"
+                  data-testid="watermarks-download-all-jpg-btn"
+                >
+                  <DownloadSimple size={14} weight="bold" />
+                  JPG
                 </button>
               </div>
             </div>
@@ -327,6 +356,27 @@ export default function Watermarks() {
                       </figcaption>
                     </figure>
                   </div>
+
+                  {it.status === "done" && (
+                    <div className="flex items-center justify-end gap-2 px-3 py-3 border-t border-surfaceborder bg-white">
+                      <button
+                        onClick={() => downloadOne(it, "png")}
+                        className="btn-primary py-1.5 px-3 text-[11px]"
+                        data-testid={`watermarks-download-png-${it.key}`}
+                      >
+                        <DownloadSimple size={12} weight="bold" />
+                        PNG
+                      </button>
+                      <button
+                        onClick={() => downloadOne(it, "jpg")}
+                        className="btn-outline py-1.5 px-3 text-[11px]"
+                        data-testid={`watermarks-download-jpg-${it.key}`}
+                      >
+                        <DownloadSimple size={12} weight="bold" />
+                        JPG
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
