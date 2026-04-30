@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
 import BackButton from "../components/BackButton";
@@ -13,8 +13,8 @@ import {
   CreditCard,
   AppleLogo,
   GoogleLogo,
-  Crown,
   Lock,
+  ShoppingCart,
 } from "@phosphor-icons/react";
 
 const PROVIDER_META = {
@@ -81,9 +81,6 @@ function PlanCard({ plan, providers, currentUser, onTrial }) {
           Recommandé
         </span>
       )}
-      {plan.key === "premium" && (
-        <Crown size={18} weight="duotone" className="text-accentblue absolute top-6 right-6" />
-      )}
 
       <p className="font-display font-bold text-2xl text-anthracite">{plan.name}</p>
       <div className="mt-6 flex items-end gap-2">
@@ -119,7 +116,10 @@ function PlanCard({ plan, providers, currentUser, onTrial }) {
             {currentUser ? "Activer l'essai gratuit" : "Connectez-vous pour activer"}
           </button>
         ) : (
-          (plan.payments || []).map((p) => (
+          (plan.payments && plan.payments.length
+            ? plan.payments
+            : Object.keys(providers)
+          ).map((p) => (
             <PaymentButton
               key={p}
               provider={p}
@@ -141,6 +141,7 @@ function PlanCard({ plan, providers, currentUser, onTrial }) {
 export default function Pro() {
   const { user, refreshUser } = useAuth();
   const [data, setData] = useState({ plans: [], providers: {} });
+  const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     (async () => {
@@ -153,6 +154,21 @@ export default function Pro() {
     })();
   }, []);
 
+  // Handle GeniusPay return redirect (?payment=success | ?payment=error)
+  useEffect(() => {
+    const status = searchParams.get("payment");
+    if (!status) return;
+    if (status === "success") {
+      toast.success("Paiement confirmé, votre abonnement est en cours d'activation.");
+      refreshUser();
+    } else if (status === "error") {
+      toast.error("Le paiement a échoué ou a été annulé. Vous pouvez réessayer.");
+    }
+    searchParams.delete("payment");
+    setSearchParams(searchParams, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const startTrial = async () => {
     try {
       await api.post("/subscriptions/start-trial");
@@ -161,6 +177,10 @@ export default function Pro() {
     } catch (err) {
       toast.error(formatApiError(err));
     }
+  };
+
+  const scrollToPlans = () => {
+    document.getElementById("plans-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const trialPlan = data.plans.find((p) => p.key === "trial");
@@ -186,6 +206,17 @@ export default function Pro() {
           <p className="mt-6 max-w-xl text-white/60 text-sm leading-relaxed">
             Mobile Money, cartes bancaires, wallets digitaux : Genius Pay réunit tous les moyens de paiement compatibles. Démarrez aujourd'hui avec un essai gratuit.
           </p>
+
+          <button
+            type="button"
+            onClick={scrollToPlans}
+            className="mt-10 inline-flex items-center gap-3 bg-accentblue hover:bg-accentblue/90 text-white font-semibold text-base px-7 py-4 rounded-md shadow-xl transition-all hover:-translate-y-0.5"
+            data-testid="hero-buy-subscription"
+          >
+            <ShoppingCart size={20} weight="bold" />
+            Acheter un abonnement
+            <ArrowRight size={16} weight="bold" />
+          </button>
         </div>
         <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-accentblue/20 rounded-full blur-3xl" />
       </section>
@@ -216,7 +247,7 @@ export default function Pro() {
         </section>
       )}
 
-      <section className="max-w-7xl mx-auto px-6 lg:px-12 py-16 w-full">
+      <section className="max-w-7xl mx-auto px-6 lg:px-12 py-16 w-full" id="plans-grid">
         <div className="grid md:grid-cols-3 gap-6">
           {paidPlans.map((p) => (
             <PlanCard
@@ -246,7 +277,7 @@ export default function Pro() {
             })}
           </div>
           <p className="text-center text-xs text-mutedink mt-6 max-w-2xl mx-auto">
-            Les paiements seront activés progressivement à mesure que les clés API Genius Pay sont connectées. Une vérification KYC sera demandée pour les abonnements payants.
+            Tous les moyens de paiement sont disponibles immédiatement. Vous serez redirigé vers la page sécurisée Genius Pay pour finaliser l'abonnement.
           </p>
         </div>
       </section>

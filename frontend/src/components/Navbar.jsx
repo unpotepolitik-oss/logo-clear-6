@@ -1,7 +1,7 @@
 import { Link, NavLink } from "react-router-dom";
-import { Crown } from "@phosphor-icons/react";
 import { useAuth } from "../contexts/AuthContext";
 import UserMenu from "./UserMenu";
+import TrialBanner from "./TrialBanner";
 
 /**
  * Main application header.
@@ -14,6 +14,7 @@ export default function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-surfaceborder bg-white/80 backdrop-blur-md">
+      <TrialBanner />
       <div className="max-w-7xl mx-auto flex items-center justify-between px-5 lg:px-10 h-16">
         <Link
           to="/"
@@ -83,17 +84,23 @@ export default function Navbar() {
           )}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {user ? (
             <>
               <Link
                 to="/pro"
-                className="h-9 w-9 flex items-center justify-center rounded-full border border-surfaceborder hover:border-anthracite transition-colors text-anthracite"
-                aria-label="Abonnement"
-                title="Abonnement"
-                data-testid="nav-subscription"
+                className="hidden sm:inline-flex items-center gap-2 bg-accentblue hover:bg-accentblue/90 text-white text-[13px] font-semibold px-4 py-2.5 rounded-md transition-all hover:-translate-y-0.5 shadow-sm"
+                data-testid="nav-buy-subscription"
               >
-                <Crown size={16} weight="duotone" />
+                Acheter un abonnement
+              </Link>
+              <Link
+                to="/pro"
+                className="sm:hidden inline-flex items-center justify-center bg-accentblue hover:bg-accentblue/90 text-white text-xs font-semibold px-3 py-2 rounded-md"
+                data-testid="nav-buy-subscription-mobile"
+                aria-label="Acheter un abonnement"
+              >
+                Abo.
               </Link>
               <UserMenu />
             </>

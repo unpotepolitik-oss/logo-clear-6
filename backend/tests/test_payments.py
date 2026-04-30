@@ -256,7 +256,8 @@ class TestWebhook:
             timeout=15,
         )
         assert wh.status_code == 200, wh.text
-        assert wh.json() == {"ok": True}
+        # Iteration 3: webhook is now ignored (returns ignored:True) when secret is empty
+        assert wh.json() == {"ok": True, "ignored": True}
 
 
 # -------- DB persistence --------

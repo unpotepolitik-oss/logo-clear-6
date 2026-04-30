@@ -1,0 +1,84 @@
+{
+  "summary": "Iteration 3 backend + frontend testing for Atelier Visuel. Backend: 19/20 passed, 1 skipped (start-trial idempotency, expected when user already on trial). Frontend: navbar 'Acheter un abonnement' button, hero CTA + scroll-to-#plans-grid, 5 payment providers per paid plan, ?payment=success|error toasts + URL cleanup, TrialBanner J+5 (<48h) with dismiss + 12h localStorage persistence — all working.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "/api/subscriptions/start-trial",
+        "issue": "Once user.plan == 'trial', endpoint returns 400 'Vous avez déjà un abonnement actif.' This means a user cannot extend or restart a trial. Acceptable by design but worth confirming with product."
+      },
+      {
+        "endpoint": "/api/payments/{provider}/initiate",
+        "issue": "(Carry-over from iter 2) When the request omits the Origin header, server falls back to FRONTEND_URL='*' and GeniusPay rejects the call with 400 'validation.url'. Browser clients send Origin so prod is unaffected; non-browser callers should sanitize."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Pay-card-standard window.location.assign capture",
+        "issue": "Test instrumentation could not reliably capture window.location.assign override in playwright (location.assign is non-configurable in some contexts). The integration itself is verified: api.post('/payments/card/initiate', {plan:'standard'}) is called (visible in network) and the backend returns a valid https://pay.genius.ci/checkout/... URL — frontend code at /app/frontend/src/pages/Pro.jsx:39 calls window.location.assign(data.checkout_url) unconditionally when configured.",
+        "affected_selectors": ["[data-testid='pay-card-standard']"]
+      }
+    ],
+    "design_issues": [
+      {
+        "screen": "global",
+        "issues": ["Console warning: 'cdn.tailwindcss.com should not be used in production. To use Tailwind CSS in production, install it as a PostCSS plugin or use the Tailwind CLI'. This is loaded somewhere in the public/ index.html — consider migrating to PostCSS Tailwind already in package.json."]
+      }
+    ]
+  },
+  "passed_tests_summary": {
+    "backend": [
+      "GET /api/plans returns 4 plans + 5 providers; basic/standard/premium each expose payments=[orange-money,mtn-money,card,apple-pay,google-pay]",
+      "GET /api/auth/me exposes plan, trial_ends_at, plan_renew_at fields (no _id leak)",
+      "POST /api/payments/card/initiate plan=basic returns valid GeniusPay sandbox checkout_url",
+      "POST /api/payments/webhook with empty GENIUSPAY_WEBHOOK_SECRET returns {ok:true, ignored:true} and does NOT mutate db.payments.status",
+      "All 14 prior payment tests still pass (initiate for 5 providers, status own/cross-user, persistence)"
+    ],
+    "frontend": [
+      "/pro logged-out: hero-buy-subscription visible, nav-login-link/nav-signup-btn visible, no nav-buy-subscription",
+      "/pro logged-in (wmtest): nav-buy-subscription visible (also on /studio and /atelier/filigranes)",
+      "Hero CTA hero-buy-subscription scrolls page from y=0 to y=708 (#plans-grid)",
+      "All 3 paid plan cards (basic/standard/premium) render 5 payment buttons each (pay-{provider}-{plan_key})",
+      "Click pay-card-standard triggers POST /api/payments/card/initiate (verified in network)",
+      "/pro?payment=success → toast 'Paiement confirmé...' + URL param removed",
+      "/pro?payment=error → toast 'Le paiement a échoué...' + URL param removed",
+      "TrialBanner appears when trial_ends_at is ~20h away with text 'Votre essai gratuit se termine dans 20h'",
+      "TrialBanner dismiss button hides it AND writes atelier_trial_banner_dismissed_at to localStorage",
+      "After page reload within 12h dismiss window, banner stays hidden"
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration3.py",
+    "/app/backend/tests/test_payments.py",
+    "/app/test_reports/pytest/iteration3.xml",
+    "/app/test_reports/pytest/iteration3_full.xml"
+  ],
+  "action_items": [
+    "(low) Decide whether /subscriptions/start-trial should support reactivating an expired trial (currently 400 if any non-free plan present, including expired trial).",
+    "(low) Sanitize Origin header in /payments/{provider}/initiate to fall back to a real URL (not '*') for server-to-server callers.",
+    "(low) Replace cdn.tailwindcss.com CDN script with the already-configured PostCSS Tailwind to silence the production warning."
+  ],
+  "critical_code_review_comments": [
+    "/app/backend/server.py is now 1623 lines — past the 700-line guideline. Extract payments/, watermarks/, generations/ into separate modules.",
+    "PlanCard in /app/frontend/src/pages/Pro.jsx falls back to Object.keys(providers) if plan.payments is missing — good defensive default but no longer reachable since all paid plans now ship payments[]; consider removing the fallback or asserting it.",
+    "TrialBanner uses 12h localStorage dismiss window — if a user dismisses at hour-46, banner won't reappear at hour-2 (well within the danger zone). Consider re-evaluating the window.",
+    "The webhook now returns {ok:true, ignored:true} when secret empty — good. But still parses request.body() before the secret check; for hardening, return early before reading the body."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration3.py",
+    "/app/backend/tests/test_payments.py"
+  ],
+  "success_rate": {
+    "backend": "100% (19/19 executed, 1 intentionally skipped)",
+    "frontend": "~95% (10/11 verified end-to-end; 1 verified by code review only — window.location.assign capture)"
+  },
+  "test_credentials": "wmtest@example.com / password123 (used). Note: this user's trial_ends_at was temporarily moved to ~20h-from-now to test TrialBanner, then restored to 7-days-from-now after the test.",
+  "seed_data_creation": "None new for iteration 3. The TEST_otherpayuser@example.com from iter 2 still exists. wmtest user trial_ends_at was mutated and restored.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend tests live in /app/backend/tests/. Run `pytest tests/test_payments.py tests/test_iteration3.py -v`. Tests hit GeniusPay sandbox (real but no money) — needs Origin header set to BASE_URL (already done in _headers helper). For UI trial-banner testing, temporarily set wmtest.user trial_ends_at to ~20h-from-now via mongo, then restore after.",
+  "rca of the issue": "N/A — no blocking bugs. Iteration 3 features all functional. The only test-instrumentation gap (window.location.assign capture) does not reflect a product defect: the backend response contains the correct checkout_url and the frontend code calls window.location.assign(data.checkout_url) on line 39 of Pro.jsx."
+}

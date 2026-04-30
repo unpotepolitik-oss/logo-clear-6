@@ -225,6 +225,9 @@ class UserPublic(BaseModel):
     role: str = "user"
     generation_count: int = 0
     created_at: str
+    plan: Optional[str] = None
+    trial_ends_at: Optional[str] = None
+    plan_renew_at: Optional[str] = None
 
 
 class GenerationVariant(BaseModel):
@@ -1071,10 +1074,16 @@ PLANS = [
         "modules": "2 modules au choix",
         "features": [
             "Accès à 2 modules au choix",
-            "Paiement Mobile Money uniquement",
+            "Tous les moyens de paiement",
             "Historique illimité",
         ],
-        "payments": ["orange-money", "mtn-money"],
+        "payments": [
+            "orange-money",
+            "mtn-money",
+            "card",
+            "apple-pay",
+            "google-pay",
+        ],
     },
     {
         "key": "standard",
@@ -1133,6 +1142,24 @@ GENIUSPAY_BASE_URL = os.environ.get(
     "GENIUSPAY_BASE_URL", "https://pay.genius.ci/api/v1/merchant"
 ).rstrip("/")
 GENIUSPAY_WEBHOOK_SECRET = os.environ.get("GENIUSPAY_WEBHOOK_SECRET", "")
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
+
+
+def notify_slack(text: str, blocks: Optional[list] = None) -> None:
+    """Post a simple message to Slack via an Incoming Webhook.
+
+    Fire-and-forget: silently ignored when SLACK_WEBHOOK_URL is empty or on
+    error (Slack outages must not break the payment flow).
+    """
+    if not SLACK_WEBHOOK_URL:
+        return
+    try:
+        payload = {"text": text}
+        if blocks:
+            payload["blocks"] = blocks
+        requests.post(SLACK_WEBHOOK_URL, json=payload, timeout=5)
+    except Exception:  # noqa: BLE001
+        logger.exception("slack notify failed")
 
 
 def is_geniuspay_configured() -> bool:
@@ -1370,6 +1397,19 @@ async def _activate_plan(user_id: str, plan_key: str):
         },
     )
     logger.info("plan %s activated for user %s", plan_key, user_id)
+
+    # Fire-and-forget Slack notification for the merchant admin.
+    try:
+        user = await db.users.find_one({"id": user_id}, {"_id": 0})
+        email = (user or {}).get("email", user_id)
+        name = (user or {}).get("name", "")
+        amount = plan.get("price_fcfa", 0)
+        notify_slack(
+            f":moneybag: Nouvel abonnement *{plan['name']}* ({amount:,} FCFA) — "
+            f"{name} ({email})"
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _verify_geniuspay_signature(
