@@ -12,6 +12,16 @@ SaaS de production visuelle produit. Un seul module restait bloqué : la suppres
   - OpenAI GPT Image 1 (images.edit via Emergent proxy) → suppression filigranes ✅ NOUVEAU
 
 ## What's been implemented
+### 30 avril 2026 — Intégration GeniusPay (sandbox)
+- ✅ Clés sandbox ajoutées dans `/app/backend/.env` (GENIUSPAY_API_KEY, GENIUSPAY_API_SECRET, GENIUSPAY_ENV=sandbox, GENIUSPAY_BASE_URL, GENIUSPAY_WEBHOOK_SECRET vide)
+- ✅ Endpoint `POST /api/payments/{provider}/initiate` — crée un paiement GeniusPay en **mode checkout** (URL hostée de GeniusPay) et retourne `checkout_url` + `reference`
+- ✅ Endpoint `GET /api/payments/{reference}/status` — poll GeniusPay, met à jour le DB, active le plan sur `completed`
+- ✅ Endpoint `POST /api/payments/webhook` — vérification HMAC-SHA256 + protection replay (5 min). Refuse les webhooks tant que `GENIUSPAY_WEBHOOK_SECRET` n'est pas configuré
+- ✅ Collection `db.payments` avec index sur `reference` (unique) et `user_id`
+- ✅ Activation automatique du plan utilisateur (30j) à la completion
+- ✅ Le frontend Pro.jsx existant redirige déjà vers `checkout_url` (aucune modif nécessaire)
+- ✅ Testing subagent 14/14 OK sur l'API GeniusPay sandbox réelle
+
 ### 30 avril 2026 — Reprise du projet + fix filigranes
 - ✅ Import complet du projet depuis ZIP utilisateur
 - ✅ Ajout `EMERGENT_LLM_KEY`, `JWT_SECRET`, `APP_NAME` dans `/app/backend/.env`

@@ -1205,8 +1205,15 @@ async def initiate_payment(
             ),
         }
 
-    # Frontend origin (for success / error redirects)
-    origin = request.headers.get("origin") or FRONTEND_URL or ""
+    # Frontend origin (for success / error redirects). Only forward to
+    # GeniusPay if we have a real absolute http(s) URL — wildcard/empty
+    # values cause GeniusPay to reject the request (validation.url).
+    origin = request.headers.get("origin") or ""
+    if not origin or not re.match(r"^https?://[^/*\s]+", origin):
+        if FRONTEND_URL and re.match(r"^https?://[^/*\s]+", FRONTEND_URL):
+            origin = FRONTEND_URL.rstrip("/")
+        else:
+            origin = ""
     success_url = f"{origin}/pro?payment=success" if origin else None
     error_url = f"{origin}/pro?payment=error" if origin else None
 
@@ -1399,12 +1406,16 @@ async def geniuspay_webhook(request: Request):
     signature = request.headers.get("X-Webhook-Signature", "")
     timestamp = request.headers.get("X-Webhook-Timestamp", "")
 
-    # If a webhook secret is configured we strictly verify. If not (first
-    # setup), we still log but refuse to mutate state — this avoids anyone
-    # granting plans by forging requests.
-    if GENIUSPAY_WEBHOOK_SECRET:
-        if not _verify_geniuspay_signature(signature, timestamp, raw):
-            raise HTTPException(status_code=401, detail="Signature invalide")
+    # Security: refuse every webhook until the secret is configured. This
+    # prevents anonymous callers from mutating payment records.
+    if not GENIUSPAY_WEBHOOK_SECRET:
+        logger.warning(
+            "webhook received but GENIUSPAY_WEBHOOK_SECRET is not set — ignoring"
+        )
+        return {"ok": True, "ignored": True}
+
+    if not _verify_geniuspay_signature(signature, timestamp, raw):
+        raise HTTPException(status_code=401, detail="Signature invalide")
 
     try:
         payload = jsonlib.loads(raw.decode("utf-8") or "{}")
@@ -1431,14 +1442,7 @@ async def geniuspay_webhook(request: Request):
         payment = await db.payments.find_one(
             {"reference": reference}, {"_id": 0}
         )
-        if payment and not GENIUSPAY_WEBHOOK_SECRET:
-            # No secret yet: log and skip activation. Activation happens via
-            # /payments/{reference}/status polling from the frontend instead.
-            logger.warning(
-                "webhook received without secret — skipping activation for %s",
-                reference,
-            )
-        elif payment:
+        if payment:
             await _activate_plan(payment["user_id"], payment["plan"])
 
     return {"ok": True}
