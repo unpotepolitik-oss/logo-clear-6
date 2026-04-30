@@ -36,8 +36,28 @@ function PaymentButton({ provider, plan, disabled }) {
         plan: plan.key,
       });
       if (data.configured) {
-        if (data.checkout_url) window.location.assign(data.checkout_url);
-        else toast.success(data.message || "Paiement initié.");
+        if (data.checkout_url) {
+          // GeniusPay refuses to load inside an iframe (X-Frame-Options:
+          // SAMEORIGIN + CSP frame-ancestors 'self'). Try to break out of
+          // any parent frame first (dev preview). If that is blocked by
+          // cross-origin policy, fall back to a new tab so the browser
+          // does not refuse the connection.
+          try {
+            if (window.top && window.top !== window.self) {
+              window.top.location.href = data.checkout_url;
+              return;
+            }
+          } catch (_) {
+            /* cross-origin: cannot touch top, fall through */
+          }
+          const popup = window.open(data.checkout_url, "_blank", "noopener,noreferrer");
+          if (!popup) {
+            // Popup blocked → last resort same-window
+            window.location.href = data.checkout_url;
+          }
+        } else {
+          toast.success(data.message || "Paiement initié.");
+        }
       } else {
         toast.message(data.message || "Configuration en cours.");
       }
