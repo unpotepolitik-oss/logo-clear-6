@@ -1,0 +1,5 @@
+/* Root App wrapper — keeps layout consistent across pages. */
+.App {
+    min-height: 100vh;
+    background-color: #ffffff;
+}

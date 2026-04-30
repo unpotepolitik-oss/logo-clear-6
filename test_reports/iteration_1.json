@@ -1,0 +1,38 @@
+{
+  "summary": "Backend-only test of watermark removal flow via OpenAI GPT Image 1 (litellm aimage_edit). All 11 tests PASS: auth (register/login), input validation (non-image 400, >10 images 400, no-token 401), full e2e with 1 image (POST 202 -> polling -> done in ~40s -> ZIP download with valid PNG > 100KB named 'sans-filigrane-<key>.png' -> list batches -> file serving with/without token), and parallel multi-image batch (3 images -> all done in ~40s -> ZIP contains all items). OpenAI GPT Image 1 integration confirmed working via Emergent proxy.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/files/{path}", "issue": "Review request mentioned the endpoint as /api/storage/{path} but the actual route is /api/files/{path}. Functionally correct, just a naming mismatch in the spec; the frontend uses /api/files so no real bug."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_watermarks.py",
+    "/app/test_reports/pytest/auth_validation.xml",
+    "/app/test_reports/pytest/single_image.xml",
+    "/app/test_reports/pytest/multi_image.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is 1324 lines — split into modules (auth, watermarks, generations, payments, storage) for maintainability.",
+    "run_watermark_batch marks batch 'done' if ANY item succeeds (any_done). Consider 'partial' status when 1+ items fail, so frontend can differentiate full vs partial success.",
+    "watermark ZIP endpoint silently skips items that fail during get_object; the HTTP response still returns 200 without indicating missing files. Consider adding a manifest or a header with processed count.",
+    "In create_watermark_batch the raw_bytes are stored in-memory and captured by closure for each job — fine for 10 images but watch memory pressure under concurrent users.",
+    "No rate limiting on /api/watermarks/batch — a user could launch many parallel batches and saturate the shared semaphore."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_watermarks.py (new)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "not tested (out of scope)"},
+  "test_credentials": "wmtest@example.com / password123 (existing) — auto-registered if missing via /api/auth/register",
+  "seed_data_creation": "Test creates WM batches owned by wmtest@example.com; test-only registered user TEST_wm_<uuid>@example.com (random email each run) — not cleaned, but isolated with TEST_ prefix",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Full watermark flow with OpenAI GPT Image 1 is operational. Use `REACT_APP_BACKEND_URL=https://logo-cleaner-6.preview.emergentagent.com python -m pytest backend/tests/test_watermarks.py -v` to regress. Single-image E2E takes ~60s, 3-image ~40-90s. Semaphore is 4 so parallelism caps there. Endpoint for serving generated images is /api/files/{path}, NOT /api/storage/{path}.",
+  "rca of the issue": "Prior issue (Service en cours de configuration) was caused by missing EMERGENT_LLM_KEY. Fix verified: EMERGENT_LLM_KEY present in /app/backend/.env and remove_watermark_openai() successfully calls litellm aimage_edit with model='openai/gpt-image-1' via https://integrations.emergentagent.com/llm. ZIP downloads confirm returned PNGs are valid (PNG magic bytes, > 50KB each, 1024x1024)."
+}
