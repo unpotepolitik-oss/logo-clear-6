@@ -1,0 +1,47 @@
+{
+  "summary": "Backend-only testing for GeniusPay sandbox payment integration. Created /app/backend/tests/test_payments.py with 14 tests covering /api/plans, /api/payments/{provider}/initiate (5 providers + 4 error paths), /api/payments/{reference}/status (own + cross-user), webhook, and MongoDB persistence. All 14 tests pass against the real GeniusPay sandbox API (pay.genius.ci).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "/api/payments/{provider}/initiate",
+        "issue": "When the client omits the 'Origin' HTTP header, server builds success_url/error_url from FRONTEND_URL env which defaults to '*', producing 'https://*/pro?...' sent to GeniusPay. GeniusPay then rejects the request with HTTP 400 'validation.url (and 1 more error)'. Browser clients always send Origin so the bug is invisible in production today, but any server-to-server or non-browser caller will get a confusing 400. Fix: sanitize origin (drop if '*' or not a valid http(s) URL), OR default FRONTEND_URL to the real public URL, OR send success_url/error_url only when origin is a valid absolute URL."
+      },
+      {
+        "endpoint": "/api/payments/webhook",
+        "issue": "When GENIUSPAY_WEBHOOK_SECRET is empty the endpoint still writes status/payment_method/webhook_event to db.payments for any reference posted by anyone. This is intentional (log-only, activation skipped) but means an anonymous caller can mutate the 'status' field of any payment doc. Suggest either refusing the webhook entirely when no secret is configured, or not updating 'status' in that mode."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_payments.py",
+    "/app/test_reports/pytest/payments.xml"
+  ],
+  "action_items": [
+    "(optional) Handle origin='*' fallback in /api/payments/{provider}/initiate so server-to-server callers do not get a misleading 400 from GeniusPay.",
+    "(optional) Harden webhook handler to refuse anonymous mutations when GENIUSPAY_WEBHOOK_SECRET is empty.",
+    "Before going live: set GENIUSPAY_WEBHOOK_SECRET and re-enable plan activation path in the webhook."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now 1579 lines — approaching the 700-line split threshold. Recommend extracting the payments/GeniusPay module, the watermark module, and the generation pipeline into separate files.",
+    "initiate_payment builds success_url/error_url without validating that 'origin' is an absolute http(s) URL. Needs URL validation before forwarding to GeniusPay.",
+    "_verify_geniuspay_signature imports hmac/hashlib inside the function body — move to module top-level.",
+    "PaymentInitInput.phone is accepted but never sanitized against a format (E.164 etc) — acceptable since checkout mode is used, but worth a comment."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_payments.py",
+    "/app/backend/tests/pytest.ini"
+  ],
+  "success_rate": {"backend": "100% (14/14)", "frontend": "not tested (out of scope)"},
+  "test_credentials": "wmtest@example.com / password123 (existing user used)",
+  "seed_data_creation": "Registered one secondary test user TEST_otherpayuser@example.com/password123 to validate cross-user 404 on payment status. Every initiate test creates a real SANDBOX_XXX payment doc in db.payments (GeniusPay sandbox — no real money).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "test_payments.py requires the client to send the 'Origin' header (already done via _headers helper) otherwise GeniusPay rejects with 400 'validation.url'. Tests hit the real GeniusPay sandbox API so they need ~25s total runtime. Webhook secret is intentionally empty: activation is skipped by design; use /api/payments/{reference}/status polling to confirm success.",
+  "rca of the issue": "N/A — no blocking issues. One latent defect (origin='*' → invalid URL to GeniusPay) only affects non-browser callers and was worked around in tests."
+}

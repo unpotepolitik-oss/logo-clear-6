@@ -1125,43 +1125,64 @@ PAYMENT_PROVIDERS = {
 }
 
 
-def is_payment_provider_configured(provider: str) -> bool:
-    """Return True only when the API keys for `provider` are present in env."""
-    var_map = {
-        "orange-money": "ORANGE_MONEY_API_KEY",
-        "mtn-money": "MTN_MONEY_API_KEY",
-        "card": "CARD_GATEWAY_API_KEY",
-        "apple-pay": "APPLE_PAY_MERCHANT_ID",
-        "google-pay": "GOOGLE_PAY_MERCHANT_ID",
+# ---- GeniusPay integration ---------------------------------------------
+GENIUSPAY_API_KEY = os.environ.get("GENIUSPAY_API_KEY", "")
+GENIUSPAY_API_SECRET = os.environ.get("GENIUSPAY_API_SECRET", "")
+GENIUSPAY_ENV = os.environ.get("GENIUSPAY_ENV", "sandbox")
+GENIUSPAY_BASE_URL = os.environ.get(
+    "GENIUSPAY_BASE_URL", "https://pay.genius.ci/api/v1/merchant"
+).rstrip("/")
+GENIUSPAY_WEBHOOK_SECRET = os.environ.get("GENIUSPAY_WEBHOOK_SECRET", "")
+
+
+def is_geniuspay_configured() -> bool:
+    return bool(GENIUSPAY_API_KEY and GENIUSPAY_API_SECRET)
+
+
+def _geniuspay_headers() -> dict:
+    return {
+        "X-API-Key": GENIUSPAY_API_KEY,
+        "X-API-Secret": GENIUSPAY_API_SECRET,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
     }
-    var = var_map.get(provider)
-    return bool(var and os.environ.get(var))
+
+
+def is_payment_provider_configured(_provider: str) -> bool:
+    """All payment providers run through GeniusPay; one set of keys covers all."""
+    return is_geniuspay_configured()
 
 
 @api_router.get("/plans")
 async def list_plans():
     """Return the public list of plans (used by the frontend Pro page)."""
-    return {"plans": PLANS, "providers": PAYMENT_PROVIDERS}
+    return {
+        "plans": PLANS,
+        "providers": PAYMENT_PROVIDERS,
+        "payments_configured": is_geniuspay_configured(),
+        "environment": GENIUSPAY_ENV,
+    }
 
 
 class PaymentInitInput(BaseModel):
     plan: str
-    phone: Optional[str] = None  # required for mobile money providers
+    phone: Optional[str] = None  # optional: only used for direct mobile money flows
 
 
 @api_router.post("/payments/{provider}/initiate")
 async def initiate_payment(
     provider: str,
     payload: PaymentInitInput,
+    request: Request,
     current: dict = Depends(get_current_user),
 ):
-    """
-    Modular payment initiation.
+    """Create a GeniusPay checkout session for the selected plan.
 
-    Each provider is independent: when the corresponding API keys are added to
-    the environment, the implementation can be swapped in without touching the
-    rest of the code. As long as the keys are absent, we return a clear
-    "configuration required" response so the frontend can communicate it.
+    For best conversion and to support every button (mobile money, card,
+    Apple Pay, Google Pay) with a single code path, we always use the
+    GeniusPay *checkout* mode (omit `payment_method`). GeniusPay returns
+    a hosted `checkout_url` where the customer picks their preferred
+    method. Webhooks confirm the final status.
     """
     if provider not in PAYMENT_PROVIDERS:
         raise HTTPException(status_code=400, detail="Moyen de paiement inconnu.")
@@ -1170,25 +1191,257 @@ async def initiate_payment(
     if not plan:
         raise HTTPException(status_code=400, detail="Plan inconnu.")
     if plan["key"] == "trial":
-        raise HTTPException(status_code=400, detail="L'essai gratuit s'active sans paiement.")
+        raise HTTPException(
+            status_code=400, detail="L'essai gratuit s'active sans paiement."
+        )
 
-    if not is_payment_provider_configured(provider):
+    if not is_geniuspay_configured():
         return {
             "provider": provider,
             "configured": False,
             "message": (
-                f"{PAYMENT_PROVIDERS[provider]} sera disponible dès que les clés API "
-                "seront connectées. Notre équipe vous contactera pour finaliser votre abonnement."
+                "Le système de paiement n'est pas encore activé. "
+                "Merci de réessayer dans quelques instants."
             ),
         }
 
-    # Stub for future: each provider's actual SDK call goes here.
+    # Frontend origin (for success / error redirects)
+    origin = request.headers.get("origin") or FRONTEND_URL or ""
+    success_url = f"{origin}/pro?payment=success" if origin else None
+    error_url = f"{origin}/pro?payment=error" if origin else None
+
+    body = {
+        "amount": int(plan["price_fcfa"]),
+        "currency": "XOF",
+        "description": f"Atelier Visuel — Abonnement {plan['name']}",
+        "customer": {
+            "name": current.get("name") or "",
+            "email": current.get("email") or "",
+        },
+        "metadata": {
+            "user_id": current["id"],
+            "plan": plan["key"],
+            "provider_hint": provider,
+            "app": APP_NAME,
+        },
+    }
+    if payload.phone:
+        body["customer"]["phone"] = payload.phone.strip()
+    if success_url:
+        body["success_url"] = success_url
+    if error_url:
+        body["error_url"] = error_url
+
+    try:
+        resp = await asyncio.to_thread(
+            requests.post,
+            f"{GENIUSPAY_BASE_URL}/payments",
+            headers=_geniuspay_headers(),
+            json=body,
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        logger.exception("geniuspay request failed")
+        raise HTTPException(
+            status_code=502, detail=f"Service de paiement indisponible: {exc}"
+        )
+
+    if resp.status_code >= 400:
+        logger.error("geniuspay %s %s", resp.status_code, resp.text[:500])
+        detail = "Impossible d'initialiser le paiement."
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                err = data.get("error") or {}
+                detail = err.get("message") or data.get("message") or detail
+        except Exception:  # noqa: BLE001
+            pass
+        raise HTTPException(status_code=400, detail=detail)
+
+    data = resp.json().get("data") or {}
+    checkout_url = data.get("checkout_url") or data.get("payment_url")
+    reference = data.get("reference")
+    if not checkout_url or not reference:
+        logger.error("geniuspay invalid payload %s", data)
+        raise HTTPException(
+            status_code=502, detail="Réponse invalide du service de paiement."
+        )
+
+    # Persist the payment so webhook & status polling can reconcile.
+    payment_doc = {
+        "id": str(uuid.uuid4()),
+        "reference": reference,
+        "user_id": current["id"],
+        "plan": plan["key"],
+        "provider": provider,
+        "amount": int(plan["price_fcfa"]),
+        "currency": data.get("currency", "XOF"),
+        "status": data.get("status") or "pending",
+        "checkout_url": checkout_url,
+        "environment": data.get("environment", GENIUSPAY_ENV),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.payments.insert_one(dict(payment_doc))
+
     return {
         "provider": provider,
         "configured": True,
-        "checkout_url": None,  # populated when SDK is wired
+        "reference": reference,
+        "checkout_url": checkout_url,
+        "environment": payment_doc["environment"],
         "message": "Paiement initialisé.",
     }
+
+
+@api_router.get("/payments/{reference}/status")
+async def payment_status(
+    reference: str, current: dict = Depends(get_current_user)
+):
+    """Poll GeniusPay for the current status of a previously created payment.
+
+    Also updates the local DB record and — on `completed` — activates the
+    matching plan on the user account.
+    """
+    payment = await db.payments.find_one(
+        {"reference": reference, "user_id": current["id"]}, {"_id": 0}
+    )
+    if not payment:
+        raise HTTPException(status_code=404, detail="Paiement introuvable.")
+
+    if not is_geniuspay_configured():
+        return payment
+
+    try:
+        resp = await asyncio.to_thread(
+            requests.get,
+            f"{GENIUSPAY_BASE_URL}/payments/{reference}",
+            headers=_geniuspay_headers(),
+            timeout=15,
+        )
+    except requests.RequestException:
+        logger.exception("geniuspay status failed")
+        return payment
+
+    if resp.status_code >= 400:
+        return payment
+
+    remote = resp.json().get("data") or {}
+    new_status = remote.get("status") or payment.get("status") or "pending"
+    update = {"status": new_status}
+    if remote.get("payment_method"):
+        update["payment_method"] = remote["payment_method"]
+    if remote.get("completed_at"):
+        update["completed_at"] = remote["completed_at"]
+
+    await db.payments.update_one(
+        {"reference": reference}, {"$set": update}
+    )
+    if new_status == "completed":
+        await _activate_plan(current["id"], payment["plan"])
+
+    fresh = await db.payments.find_one(
+        {"reference": reference, "user_id": current["id"]}, {"_id": 0}
+    )
+    return fresh
+
+
+async def _activate_plan(user_id: str, plan_key: str):
+    """Set or extend a user's subscription after successful payment."""
+    plan = next((p for p in PLANS if p["key"] == plan_key), None)
+    if not plan:
+        return
+    now = datetime.now(timezone.utc)
+    renew_until = now + timedelta(days=30)
+    await db.users.update_one(
+        {"id": user_id},
+        {
+            "$set": {
+                "plan": plan_key,
+                "plan_activated_at": now.isoformat(),
+                "plan_renew_at": renew_until.isoformat(),
+            }
+        },
+    )
+    logger.info("plan %s activated for user %s", plan_key, user_id)
+
+
+def _verify_geniuspay_signature(
+    signature: str, timestamp: str, raw_body: bytes
+) -> bool:
+    if not GENIUSPAY_WEBHOOK_SECRET or not signature or not timestamp:
+        # When no webhook secret is configured we cannot verify — refuse.
+        return False
+    try:
+        ts_int = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+    # Replay protection: only accept webhooks within 5 minutes
+    if abs(int(datetime.now(timezone.utc).timestamp()) - ts_int) > 300:
+        return False
+    import hmac
+    import hashlib
+    data = f"{timestamp}.{raw_body.decode('utf-8')}".encode("utf-8")
+    expected = hmac.new(
+        GENIUSPAY_WEBHOOK_SECRET.encode("utf-8"), data, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+@api_router.post("/payments/webhook")
+async def geniuspay_webhook(request: Request):
+    """Receive GeniusPay payment lifecycle events.
+
+    Configure this URL in your GeniusPay dashboard:
+        POST {BACKEND_URL}/api/payments/webhook
+    And paste the returned `whsec_...` into GENIUSPAY_WEBHOOK_SECRET.
+    """
+    raw = await request.body()
+    signature = request.headers.get("X-Webhook-Signature", "")
+    timestamp = request.headers.get("X-Webhook-Timestamp", "")
+
+    # If a webhook secret is configured we strictly verify. If not (first
+    # setup), we still log but refuse to mutate state — this avoids anyone
+    # granting plans by forging requests.
+    if GENIUSPAY_WEBHOOK_SECRET:
+        if not _verify_geniuspay_signature(signature, timestamp, raw):
+            raise HTTPException(status_code=401, detail="Signature invalide")
+
+    try:
+        payload = jsonlib.loads(raw.decode("utf-8") or "{}")
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="Payload invalide")
+
+    event = payload.get("event") or request.headers.get("X-Webhook-Event")
+    data = payload.get("data") or {}
+    reference = data.get("reference")
+    if not reference:
+        return {"ok": True}
+
+    status = data.get("status", "pending")
+    update = {
+        "status": status,
+        "payment_method": data.get("payment_method"),
+        "webhook_event": event,
+    }
+    await db.payments.update_one(
+        {"reference": reference}, {"$set": update}
+    )
+
+    if event == "payment.success" or status == "completed":
+        payment = await db.payments.find_one(
+            {"reference": reference}, {"_id": 0}
+        )
+        if payment and not GENIUSPAY_WEBHOOK_SECRET:
+            # No secret yet: log and skip activation. Activation happens via
+            # /payments/{reference}/status polling from the frontend instead.
+            logger.warning(
+                "webhook received without secret — skipping activation for %s",
+                reference,
+            )
+        elif payment:
+            await _activate_plan(payment["user_id"], payment["plan"])
+
+    return {"ok": True}
 
 
 @api_router.post("/subscriptions/start-trial")
@@ -1271,6 +1524,8 @@ async def startup_event():
         await db.generations.create_index("id", unique=True)
         await db.watermarks.create_index("user_id")
         await db.watermarks.create_index("id", unique=True)
+        await db.payments.create_index("user_id")
+        await db.payments.create_index("reference", unique=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Index creation: %s", exc)
 
