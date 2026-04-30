@@ -1,0 +1,39 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    networks: [atelier]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      # Override so backend talks to the mongo service, not localhost
+      MONGO_URL: mongodb://mongo:27017
+    depends_on: [mongo]
+    ports:
+      - "8001:8001"
+    networks: [atelier]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # IMPORTANT: set this to your public backend URL before `docker compose build`.
+        # Local dev example: http://localhost:8001
+        # Production: https://api.atelier-visuel.com
+        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-http://localhost:8001}
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "80:80"
+    networks: [atelier]
+
+volumes:
+  mongo_data:
+
+networks:
+  atelier:
