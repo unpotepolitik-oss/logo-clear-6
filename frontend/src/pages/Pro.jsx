@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
@@ -25,7 +25,7 @@ const PROVIDER_META = {
   "google-pay": { label: "Google Pay", Icon: GoogleLogo },
 };
 
-function PaymentButton({ provider, plan, disabled }) {
+function PaymentButton({ provider, plan, disabled, onPaymentStart }) {
   const { Icon, label } = PROVIDER_META[provider] || {};
   const [loading, setLoading] = useState(false);
 
@@ -54,7 +54,21 @@ function PaymentButton({ provider, plan, disabled }) {
           if (!popup) {
             // Popup blocked → last resort same-window
             window.location.href = data.checkout_url;
+            return;
           }
+          // Notify parent so it starts polling the payment status. The
+          // GeniusPay tab will eventually redirect itself to success_url,
+          // but the original tab needs its own confirmation path. Also
+          // remember the reference in localStorage so the GeniusPay tab
+          // (after redirect to /pro?payment=success) can confirm the
+          // payment from its own context.
+          try {
+            localStorage.setItem(
+              "atelier_pending_payment",
+              JSON.stringify({ reference: data.reference, started_at: Date.now() })
+            );
+          } catch (_) { /* storage disabled */ }
+          if (onPaymentStart) onPaymentStart(data.reference);
         } else {
           toast.success(data.message || "Paiement initié.");
         }
@@ -85,7 +99,7 @@ function PaymentButton({ provider, plan, disabled }) {
   );
 }
 
-function PlanCard({ plan, providers, currentUser, onTrial }) {
+function PlanCard({ plan, providers, currentUser, onTrial, onPaymentStart }) {
   const isTrial = plan.key === "trial";
   const featured = plan.key === "standard";
 
@@ -145,6 +159,7 @@ function PlanCard({ plan, providers, currentUser, onTrial }) {
               provider={p}
               plan={plan}
               disabled={!currentUser || !providers[p]}
+              onPaymentStart={onPaymentStart}
             />
           ))
         )}
@@ -162,6 +177,8 @@ export default function Pro() {
   const { user, refreshUser } = useAuth();
   const [data, setData] = useState({ plans: [], providers: {} });
   const [searchParams, setSearchParams] = useSearchParams();
+  const [pendingPayment, setPendingPayment] = useState(null); // { reference }
+  const pollRef = useRef(null);
 
   useEffect(() => {
     (async () => {
@@ -174,20 +191,87 @@ export default function Pro() {
     })();
   }, []);
 
+  // Stop the poller on unmount
+  useEffect(
+    () => () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    },
+    []
+  );
+
   // Handle GeniusPay return redirect (?payment=success | ?payment=error)
   useEffect(() => {
     const status = searchParams.get("payment");
     if (!status) return;
     if (status === "success") {
-      toast.success("Paiement confirmé, votre abonnement est en cours d'activation.");
-      refreshUser();
+      // Try to find the pending payment reference saved before redirect
+      let ref = null;
+      try {
+        const raw = localStorage.getItem("atelier_pending_payment");
+        if (raw) ref = JSON.parse(raw)?.reference;
+      } catch (_) { /* ignore */ }
+
+      (async () => {
+        if (ref) {
+          try {
+            // In sandbox, this activates the plan locally. In production
+            // it returns 403 (handled by the webhook instead) — that's OK.
+            await api.post(`/payments/${ref}/confirm-sandbox`);
+          } catch (_) { /* live env: webhook will handle it */ }
+          try { localStorage.removeItem("atelier_pending_payment"); } catch (_) {}
+        }
+        toast.success("Paiement confirmé, votre abonnement est activé.");
+        await refreshUser();
+      })();
     } else if (status === "error") {
+      try { localStorage.removeItem("atelier_pending_payment"); } catch (_) {}
       toast.error("Le paiement a échoué ou a été annulé. Vous pouvez réessayer.");
     }
     searchParams.delete("payment");
     setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // When the user clicks "Pay" we open GeniusPay in a new tab. The new tab
+  // gets redirected to /pro?payment=success on its own, but THIS tab won't
+  // know about it. We poll the payment status here so the original tab can
+  // confirm + activate the plan even if the user closes the GeniusPay tab.
+  const startPolling = (reference) => {
+    setPendingPayment({ reference });
+    if (pollRef.current) clearInterval(pollRef.current);
+    const startedAt = Date.now();
+    pollRef.current = setInterval(async () => {
+      try {
+        const { data: p } = await api.get(`/payments/${reference}/status`);
+        if (p.status === "completed") {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+          setPendingPayment(null);
+          toast.success("Paiement reçu, abonnement activé.");
+          await refreshUser();
+        } else if (["failed", "cancelled", "expired"].includes(p.status)) {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+          setPendingPayment(null);
+          toast.error("Le paiement n'a pas abouti. Vous pouvez réessayer.");
+        }
+      } catch (_) {
+        /* keep polling */
+      }
+      // Safety stop after 15 minutes
+      if (Date.now() - startedAt > 15 * 60 * 1000) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+        setPendingPayment(null);
+      }
+    }, 4000);
+  };
+
+  const cancelPending = () => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
+    setPendingPayment(null);
+  };
 
   const startTrial = async () => {
     try {
@@ -276,6 +360,7 @@ export default function Pro() {
               providers={data.providers}
               currentUser={user}
               onTrial={startTrial}
+              onPaymentStart={startPolling}
             />
           ))}
         </div>
@@ -303,6 +388,43 @@ export default function Pro() {
       </section>
 
       <Footer />
+
+      {/* Pending payment overlay — shown while we poll GeniusPay */}
+      {pendingPayment && (
+        <div
+          className="fixed inset-0 z-50 bg-anthracite/60 backdrop-blur-sm flex items-center justify-center px-6"
+          data-testid="payment-pending-overlay"
+        >
+          <div className="bg-white rounded-lg max-w-md w-full p-8 shadow-2xl">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="h-10 w-10 rounded-full bg-accentblue/10 flex items-center justify-center">
+                <span className="block h-3 w-3 rounded-full bg-accentblue animate-pulse" />
+              </div>
+              <p className="font-display text-xl text-anthracite">
+                Paiement en cours…
+              </p>
+            </div>
+            <p className="text-sm text-mutedink leading-relaxed">
+              Finalisez votre paiement dans l'onglet Genius Pay. Cette page
+              détectera automatiquement la confirmation et activera votre
+              abonnement.
+            </p>
+            <p className="mt-4 text-xs text-mutedink">
+              Référence&nbsp;: <code className="text-anthracite">{pendingPayment.reference}</code>
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={cancelPending}
+                className="btn-outline py-2 px-4 text-xs"
+                data-testid="payment-pending-cancel"
+              >
+                Annuler le suivi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

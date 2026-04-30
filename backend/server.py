@@ -1379,6 +1379,43 @@ async def payment_status(
     return fresh
 
 
+@api_router.post("/payments/{reference}/confirm-sandbox")
+async def confirm_sandbox_payment(
+    reference: str, current: dict = Depends(get_current_user)
+):
+    """Sandbox-only fallback: when the GeniusPay sandbox redirects the user
+    back to /pro?payment=success but the merchant API hides sandbox payments
+    (returns 404 on GET /payments/{ref}), the frontend calls this endpoint
+    to mark the payment as completed and activate the plan.
+
+    This endpoint is intentionally a NO-OP in `live` mode — production must
+    rely on the signed webhook so users cannot fake activations.
+    """
+    if GENIUSPAY_ENV != "sandbox":
+        raise HTTPException(
+            status_code=403,
+            detail="Confirmation manuelle désactivée en production.",
+        )
+
+    payment = await db.payments.find_one(
+        {"reference": reference, "user_id": current["id"]}, {"_id": 0}
+    )
+    if not payment:
+        raise HTTPException(status_code=404, detail="Paiement introuvable.")
+
+    if payment.get("status") != "completed":
+        await db.payments.update_one(
+            {"reference": reference, "user_id": current["id"]},
+            {"$set": {"status": "completed", "confirmed_via": "sandbox_redirect"}},
+        )
+        await _activate_plan(current["id"], payment["plan"])
+
+    fresh = await db.payments.find_one(
+        {"reference": reference, "user_id": current["id"]}, {"_id": 0}
+    )
+    return fresh
+
+
 async def _activate_plan(user_id: str, plan_key: str):
     """Set or extend a user's subscription after successful payment."""
     plan = next((p for p in PLANS if p["key"] == plan_key), None)
